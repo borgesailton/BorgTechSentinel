@@ -22,12 +22,15 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/pyproject.toml
-      - name: Lint e testes do backend
+      - name: Instalar dependências do backend
         working-directory: backend
-        run: |
-          pip install -e ".[dev]"
-          ruff check .
-          pytest -q
+        run: pip install -e ".[dev]"
+      - name: Ruff lint
+        working-directory: backend
+        run: ruff check .
+      - name: Pytest
+        working-directory: backend
+        run: pytest -q
       - name: Validar docker-compose do Homelab
         env:
           POSTGRES_PASSWORD: dummy
