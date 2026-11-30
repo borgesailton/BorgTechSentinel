@@ -1,17 +1,26 @@
 from fastapi.testclient import TestClient
 
-from app.main import app
+from app.core.config import Settings
+from app.main import create_app
 
-client = TestClient(app)
+
+def _client() -> TestClient:
+    return TestClient(create_app(Settings(otel_enabled=False)))
 
 
 def test_health():
-    r = client.get("/health")
-    assert r.status_code == 200
-    assert r.json() == {"status": "ok"}
+    with _client() as client:
+        r = client.get("/health")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "ok"
+        assert body["otel_enabled"] is False
 
 
 def test_hello():
-    r = client.get("/api/v1/hello")
-    assert r.status_code == 200
-    assert "version" in r.json()
+    with _client() as client:
+        r = client.get("/api/v1/hello")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["message"] == "BorgTech Sentinel online"
+        assert "version" in body

@@ -1,8 +1,9 @@
-name: Deploy
+name: Build & Deploy
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: deploy-main
@@ -14,9 +15,6 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,9 +22,26 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/pyproject.toml
-      - run: pip install -e ".[dev]"
-      - run: ruff check .
-      - run: pytest -q
+      - name: Lint e testes do backend
+        working-directory: backend
+        run: |
+          pip install -e ".[dev]"
+          ruff check .
+          pytest -q
+      - name: Validar docker-compose do Homelab
+        env:
+          POSTGRES_PASSWORD: dummy
+          ZABBIX_DB_PASSWORD: dummy
+          CLOUDFLARE_TUNNEL_TOKEN: dummy
+        run: docker compose -f deploy/homelab/docker-compose.yml config -q
+      - name: Validar docker-compose de Dev
+        run: docker compose -f docker-compose.dev.yml config -q
+      - name: Validar configuração do OpenTelemetry Collector
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/deploy/homelab/otel/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            otel/opentelemetry-collector-contrib:0.166.0 \
+            validate --config=/etc/otelcol-contrib/config.yaml
 
   build:
     needs: test
@@ -53,32 +68,36 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  deploy:
+  deploy-homelab:
     needs: build
+    if: ${{ vars.HOMELAB_DEPLOY_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Configurar SSH
         run: |
           install -m 700 -d ~/.ssh
-          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_deploy
+          echo "${{ secrets.HOMELAB_SSH_KEY }}" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -p "${{ secrets.VPS_PORT || 22 }}" "${{ secrets.VPS_HOST }}" >> ~/.ssh/known_hosts
-      - name: Enviar compose
+          ssh-keyscan -p "${{ secrets.HOMELAB_SSH_PORT || 22 }}" "${{ secrets.HOMELAB_SSH_HOST }}" >> ~/.ssh/known_hosts
+      - name: Sincronizar arquivos do Homelab
         run: |
-          scp -i ~/.ssh/id_deploy -P "${{ secrets.VPS_PORT || 22 }}" \
-            deploy/vps/docker-compose.yml \
-            "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:~/sentinel/docker-compose.yml"
-      - name: Pull e up
+          scp -i ~/.ssh/id_deploy -P "${{ secrets.HOMELAB_SSH_PORT || 22 }}" -r \
+            deploy/homelab/docker-compose.yml \
+            deploy/homelab/otel \
+            deploy/homelab/postgres \
+            "${{ secrets.HOMELAB_SSH_USER }}@${{ secrets.HOMELAB_SSH_HOST }}:~/sentinel/"
+      - name: Atualizar stack no Homelab
         run: |
-          ssh -i ~/.ssh/id_deploy -p "${{ secrets.VPS_PORT || 22 }}" \
-            "${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}" \
+          ssh -i ~/.ssh/id_deploy -p "${{ secrets.HOMELAB_SSH_PORT || 22 }}" \
+            "${{ secrets.HOMELAB_SSH_USER }}@${{ secrets.HOMELAB_SSH_HOST }}" \
             "IMAGE_TAG=${{ github.sha }} GHCR_USER=${{ github.actor }} GHCR_TOKEN=${{ secrets.GITHUB_TOKEN }} bash -s" <<'EOF'
           set -euo pipefail
           cd ~/sentinel
+          chmod +x postgres/init-dbs.sh
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
           export IMAGE_TAG
-          docker compose pull
+          docker compose pull backend
           docker compose up -d --remove-orphans
           docker logout ghcr.io
           for i in $(seq 1 20); do

@@ -19,3 +19,22 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: pytest -q
+
+  validate-infra:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validar docker-compose do Homelab
+        env:
+          POSTGRES_PASSWORD: dummy
+          ZABBIX_DB_PASSWORD: dummy
+          CLOUDFLARE_TUNNEL_TOKEN: dummy
+        run: docker compose -f deploy/homelab/docker-compose.yml config -q
+      - name: Validar docker-compose de Dev
+        run: docker compose -f docker-compose.dev.yml config -q
+      - name: Validar configuração do OpenTelemetry Collector
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/deploy/homelab/otel/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            otel/opentelemetry-collector-contrib:0.166.0 \
+            validate --config=/etc/otelcol-contrib/config.yaml
