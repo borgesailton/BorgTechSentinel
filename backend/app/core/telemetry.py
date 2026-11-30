@@ -1,5 +1,5 @@
-from dataclasses import dataclass
 import logging
+from dataclasses import dataclass
 
 from fastapi import FastAPI
 from opentelemetry import _logs, metrics, trace
